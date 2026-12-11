@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -97,6 +97,10 @@ def start_checkout(
     phone = normalize_phone(buyer.phone)
     now = now or utcnow()
 
+    # Give back this event's expired holds first, so stock comes back even when
+    # the expire-holds cron job is late or not set up at all. Its own transactions.
+    expire_holds(session, now=now, event_id=event_id, limit=50)
+
     with atomic(session):
         event = session.get(Event, event_id)
         if event is None or not event.on_sale:
@@ -146,18 +150,30 @@ def start_checkout(
     return order
 
 
-def expire_holds(session: Session, *, now: datetime | None = None) -> int:
-    """Give back the stock held by unpaid orders whose time ran out. Run every minute from cron."""
+def expire_holds(
+    session: Session, *, now: datetime | None = None, event_id: int | None = None, limit: int | None = None
+) -> int:
+    """
+    Give back the stock held by unpaid orders whose time ran out. Cron runs it
+    every minute for every event; checkout runs it for the event it is selling.
+    """
     now = now or utcnow()
-    due = session.scalars(
-        select(Order.id).where(Order.status == OrderStatus.PENDING, Order.expires_at < now)
-    ).all()
+    query = (
+        select(Order.id)
+        .where(Order.status == OrderStatus.PENDING, Order.expires_at < now)
+        .order_by(Order.expires_at)
+        .limit(limit)
+    )
+    if event_id is not None:
+        query = query.where(Order.event_id == event_id)
+    due = session.scalars(query).all()
     expired = 0
     for order_id in due:
         with atomic(session):
-            # A payment may have landed since the query above; then there is nothing to release.
+            # Re-checked in the UPDATE itself: since the query above, a payment may
+            # have landed or the hold may have been extended, and then nothing is released.
             if not compare_and_set(
-                session, Order, order_id, where=[Order.status == OrderStatus.PENDING],
+                session, Order, order_id, where=[Order.status == OrderStatus.PENDING, Order.expires_at < now],
                 values={"status": OrderStatus.EXPIRED},
             ):
                 continue
@@ -174,6 +190,24 @@ def expire_holds(session: Session, *, now: datetime | None = None) -> int:
             expired += 1
     session.commit()
     return expired
+
+
+def available_stock(session: Session, event_id: int, *, now: datetime | None = None) -> dict[int, int]:
+    """
+    Tickets left per tier, counting seats held by orders whose time has run out
+    as free: the next checkout releases them before it reserves anything.
+    """
+    now = now or utcnow()
+    lapsed = dict(
+        session.execute(
+            select(OrderItem.ticket_type_id, func.sum(OrderItem.quantity))
+            .join(Order, Order.id == OrderItem.order_id)
+            .where(Order.event_id == event_id, Order.status == OrderStatus.PENDING, Order.expires_at < now)
+            .group_by(OrderItem.ticket_type_id)
+        ).all()
+    )
+    tiers = session.scalars(select(TicketType).where(TicketType.event_id == event_id))
+    return {tier.id: tier.remaining + int(lapsed.get(tier.id, 0)) for tier in tiers}
 
 
 def _clean_quantities(quantities: Mapping[object, object]) -> dict[int, int]:

@@ -90,6 +90,10 @@ Two cron jobs keep holds and payments honest:
 */3 * * * * flask --app nexopay_core reconcile
 ```
 
+Stock doesn't depend on the first job running on time: before it reserves anything, checkout releases the
+expired holds of the event it is selling, and the event page already counts them as available. On a host
+without cron, holds still come back.
+
 ## Layout
 
 ```

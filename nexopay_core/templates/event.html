@@ -11,18 +11,19 @@
     <h2>Tickets</h2>
     {% for tier in event.ticket_types %}
       {% set field = "qty-" ~ tier.id %}
+      {% set left = available[tier.id] %}
       <div class="row" style="padding:10px 0;border-top:1px solid var(--line)">
         <div>
           <strong>{{ tier.name }}</strong> · {{ tier.price | money }}
           {% if tier.description %}<div class="muted">{{ tier.description }}</div>{% endif %}
           <div class="muted" style="font-size:.875rem">
-            {% if tier.remaining == 0 %}Sold out{% else %}{{ tier.remaining }} left{% endif %}
+            {% if left == 0 %}Sold out{% else %}{{ left }} left{% endif %}
             {% if not tier.allow_quantity %} · one per person{% endif %}
           </div>
         </div>
         <input type="number" name="{{ field }}" aria-label="How many {{ tier.name }}" min="0"
-               max="{{ [tier.max_per_order(order_limit), tier.remaining] | min }}"
-               value="{{ form.get(field, 0) }}" {% if tier.remaining == 0 %}disabled{% endif %}>
+               max="{{ [tier.max_per_order(order_limit), left] | min }}"
+               value="{{ form.get(field, 0) }}" {% if left == 0 %}disabled{% endif %}>
       </div>
     {% endfor %}
   </div>

@@ -3,8 +3,8 @@ from decimal import Decimal
 
 import pytest
 
-from nexopay_core.checkout import Buyer, CheckoutError, expire_holds, normalize_phone, start_checkout
-from nexopay_core.models import OrderStatus, utcnow
+from nexopay_core.checkout import Buyer, CheckoutError, available_stock, expire_holds, normalize_phone, start_checkout
+from nexopay_core.models import Event, OrderStatus, TicketType, utcnow
 from tests.helpers import buyer, checkout, release, run_concurrently, tier
 
 
@@ -94,6 +94,42 @@ def test_holds_that_have_not_expired_are_kept(session, event):
 
     assert expire_holds(session, now=utcnow() + timedelta(minutes=5)) == 0
     assert stock(session, event, "Entry")["held"] == 1
+
+
+def test_checkout_releases_expired_holds_itself_when_cron_has_not(session, event):
+    first = [checkout(session, event, {"Entry": 1}, who=buyer(i)) for i in (1, 2, 3)]  # all 3 held
+    later = utcnow() + timedelta(minutes=11)
+
+    order = checkout(session, event, {"Entry": 1}, who=buyer(4), now=later)
+
+    assert order.status == OrderStatus.PENDING
+    for expired in first:
+        session.refresh(expired)
+        assert expired.status == OrderStatus.EXPIRED
+    assert stock(session, event, "Entry") == {"held": 1, "sold": 0, "remaining": 2}
+
+
+def test_lazy_expiry_leaves_other_events_to_cron(session, event):
+    other = Event(
+        slug="other", title="Other", starts_at=utcnow(), ticket_types=[TicketType(name="Entry", price=1, stock=5)]
+    )
+    session.add(other)
+    session.commit()
+    elsewhere = start_checkout(session, event_id=other.id, quantities={other.ticket_types[0].id: 1}, buyer=buyer(1))
+
+    checkout(session, event, {"Entry": 1}, who=buyer(2), now=utcnow() + timedelta(minutes=11))
+
+    session.refresh(elsewhere)
+    assert elsewhere.status == OrderStatus.PENDING
+
+
+def test_available_stock_counts_lapsed_holds_as_free(session, event):
+    checkout(session, event, {"Entry": 1, "Group": 4})
+    entry, group = tier(event, "Entry").id, tier(event, "Group").id
+
+    assert available_stock(session, event.id)[entry] == 2
+    assert available_stock(session, event.id, now=utcnow() + timedelta(minutes=11))[entry] == 3
+    assert available_stock(session, event.id, now=utcnow() + timedelta(minutes=11))[group] == 10
 
 
 def test_concurrent_buyers_cannot_oversell_the_last_tickets(session_factory, session, event):

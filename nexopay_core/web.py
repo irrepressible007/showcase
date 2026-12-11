@@ -10,7 +10,7 @@ from markupsafe import Markup
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .checkout import Buyer, CheckoutError, start_checkout
+from .checkout import Buyer, CheckoutError, available_stock, start_checkout
 from .fulfilment import fulfil_free_order
 from .models import DHAKA, Event, Order, OrderStatus, ScanResult, utcnow
 from .payments import CallbackRef, PaymentError, PaymentProvider
@@ -73,6 +73,7 @@ def render_event(event: Event, *, error: str | None = None, form=None, status: i
     return render_template(
         "event.html",
         event=event,
+        available=available_stock(db(), event.id),
         providers=providers(),
         error=error,
         form=form or {},
