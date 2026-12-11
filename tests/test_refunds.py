@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
+import nexopay_core.refunds as refunds_module
 from nexopay_core.db import atomic
 from nexopay_core.fulfilment import new_attempt, record_success
 from nexopay_core.models import Refund, RefundStatus, utcnow
@@ -16,6 +17,7 @@ from nexopay_core.payments.mock import MockProvider
 from nexopay_core.payments.nagad import NagadProvider
 from nexopay_core.payments.sslcommerz import SSLCommerzProvider
 from nexopay_core.refunds import _send, mark_refunded, process_refunds, retry_refund
+from tests.conftest import TEST_POSTGRES_URL
 from tests.helpers import SITE_URL, FakeGateway, checkout, pay, release, run_concurrently
 
 BKASH = {"app_key": "key", "app_secret": "secret", "username": "user", "password": "pass"}
@@ -283,18 +285,33 @@ def test_a_worker_that_found_the_refund_due_too_late_does_not_send_it(session_fa
     assert mock.sent == 1
 
 
-def test_racing_workers_send_a_refund_once(session_factory, session, event):
-    """On Postgres the workers really overlap; SQLite runs their transactions one at a time."""
+@pytest.mark.skipif(not TEST_POSTGRES_URL, reason="SQLite lets one transaction at a time read for writing")
+def test_racing_workers_send_a_refund_once(session_factory, session, event, monkeypatch):
     owed(session, event, "mock")
     release(session)
     mock = SlowMock()
+    workers = 6
+    all_found_it_due = threading.Barrier(workers)
+    real_compare_and_set = refunds_module.compare_and_set
+    claimed = threading.local()
+
+    def claim_together(*args, **kwargs):
+        # Hold every worker at its claim until all have read the refund as due,
+        # so the claims really collide instead of running one after another.
+        if not getattr(claimed, "tried", False):
+            claimed.tried = True
+            all_found_it_due.wait(timeout=10)
+        return real_compare_and_set(*args, **kwargs)
+
+    monkeypatch.setattr(refunds_module, "compare_and_set", claim_together)
 
     def worker(_):
         with session_factory() as s:
             return process_refunds(s, {"mock": mock})
 
-    run_concurrently(6, worker)
+    results = run_concurrently(workers, worker)
 
+    assert not [r for r in results if isinstance(r, Exception)], results
     assert mock.sent == 1
     with session_factory() as s:
         assert s.scalars(select(Refund)).one().status == RefundStatus.REFUNDED
