@@ -59,7 +59,9 @@ flask --app nexopay_core run
 
 Open `/events/robotics-fest` and buy with **Test payment**. The order page shows QR codes. Open
 `/scan/robotics-fest` and enter the scanner key printed by `seed-demo`. Paste a ticket's code to check it in,
-then paste it again.
+then paste it again. On a phone, **Scan with camera** reads the QR code instead: with the browser's own QR
+reader where there is one (Chrome on Android), otherwise with jsQR (Safari on iPhone, desktop browsers),
+loaded only then and pinned by its hash. Browsers allow the camera only over HTTPS or on localhost.
 
 Real gateways switch on when their credentials are set (see `.env.example`); all default to sandbox mode.
 

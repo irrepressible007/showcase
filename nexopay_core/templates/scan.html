@@ -24,27 +24,39 @@
   keyInput.value = localStorage.getItem(storageKey) || "";
   keyInput.addEventListener("change", () => localStorage.setItem(storageKey, keyInput.value));
 
-  async function checkIn(code) {
-    const response = await fetch("{{ url_for('web.redeem', slug=event.slug) }}", {
-      method: "POST",
-      headers: {"Content-Type": "application/json", "X-Scanner-Key": keyInput.value},
-      body: JSON.stringify({code}),
-    });
-    const data = await response.json();
+  function showResult(ok, title, detail) {
     const box = document.getElementById("result");
     box.hidden = false;
-    box.style.borderColor = data.ok ? "var(--ok)" : "var(--bad)";
+    box.style.borderColor = ok ? "var(--ok)" : "var(--bad)";
     box.textContent = "";
-    const title = document.createElement("h2");
-    title.textContent = data.message || data.error;
-    box.append(title);
-    if (data.ticket) {
-      const detail = document.createElement("p");
-      detail.className = "muted";
-      detail.textContent = `${data.ticket.type} · ${data.ticket.holder}` +
-        (!data.ok && data.ticket.redeemed_at ? ` · first used ${data.ticket.redeemed_at}` : "");
-      box.append(detail);
+    const heading = document.createElement("h2");
+    heading.textContent = title;
+    box.append(heading);
+    if (detail) {
+      const line = document.createElement("p");
+      line.className = "muted";
+      line.textContent = detail;
+      box.append(line);
     }
+    navigator.vibrate?.(ok ? 80 : [80, 60, 80]);  // staff feel the answer without looking down
+  }
+
+  async function checkIn(code) {
+    let data;
+    try {
+      const response = await fetch("{{ url_for('web.redeem', slug=event.slug) }}", {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "X-Scanner-Key": keyInput.value},
+        body: JSON.stringify({code}),
+      });
+      data = await response.json();
+    } catch {
+      showResult(false, "No connection", "This ticket was not checked in. Try again.");
+      return;
+    }
+    const ticket = data.ticket;
+    showResult(data.ok, data.message || data.error, ticket && `${ticket.type} · ${ticket.holder}` +
+      (!data.ok && ticket.redeemed_at ? ` · first used ${ticket.redeemed_at}` : ""));
     if (data.counts) {
       document.getElementById("counts").textContent = `${data.counts.checked_in} of ${data.counts.total} checked in.`;
     }
@@ -57,21 +69,72 @@
     input.value = "";
   });
 
-  // Camera scanning where the browser has a built-in QR reader (Chrome on Android, for example).
-  if ("BarcodeDetector" in window) {
+  // Camera scanning. The browser's own QR reader where it has one (Chrome on Android);
+  // elsewhere (Safari on iPhone, most desktop browsers) jsQR, fetched only then and
+  // checked against its hash so a tampered copy never runs.
+  const JSQR = {
+    src: "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js",
+    integrity: "sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx",
+  };
+
+  async function builtInReader() {
+    if (!("BarcodeDetector" in window)) return null;
+    if (!(await BarcodeDetector.getSupportedFormats()).includes("qr_code")) return null;
+    const detector = new BarcodeDetector({formats: ["qr_code"]});
+    return async (video) => (await detector.detect(video))[0]?.rawValue;
+  }
+
+  async function jsQRReader() {
+    const jsQR = await new Promise((resolve, reject) => {
+      const script = Object.assign(document.createElement("script"), {...JSQR, crossOrigin: "anonymous"});
+      script.onload = () => resolve(window.jsQR);
+      script.onerror = () => reject(new Error("Couldn't load the QR reader. Type the printed code instead."));
+      document.head.append(script);
+    });
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d", {willReadFrequently: true});
+    return (video) => {
+      if (!video.videoWidth) return null;
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      context.drawImage(video, 0, 0);
+      const frame = context.getImageData(0, 0, canvas.width, canvas.height);
+      return jsQR(frame.data, frame.width, frame.height, {inversionAttempts: "dontInvert"})?.data;
+    };
+  }
+
+  // Browsers allow the camera only on HTTPS (or localhost); elsewhere the button stays hidden.
+  if (navigator.mediaDevices?.getUserMedia) {
     const button = document.getElementById("camera");
     button.hidden = false;
     button.addEventListener("click", async () => {
-      const video = document.getElementById("video");
-      video.srcObject = await navigator.mediaDevices.getUserMedia({video: {facingMode: "environment"}});
-      video.hidden = false;
-      await video.play();
-      const detector = new BarcodeDetector({formats: ["qr_code"]});
-      let last = "";
-      setInterval(async () => {
-        const [code] = await detector.detect(video);
-        if (code && code.rawValue !== last) { last = code.rawValue; checkIn(last); }
-      }, 400);
+      button.disabled = true;
+      try {
+        const read = (await builtInReader()) || (await jsQRReader());
+        const video = document.getElementById("video");
+        video.srcObject = await navigator.mediaDevices.getUserMedia({video: {facingMode: "environment"}});
+        video.hidden = false;
+        await video.play();
+        button.hidden = true;
+        let last = "";
+        let busy = false;
+        setInterval(async () => {
+          if (busy) return;  // never two reads, or two check-ins, at once
+          busy = true;
+          try {
+            const code = await read(video);
+            if (code && code !== last) {
+              last = code;
+              await checkIn(code);
+            }
+          } finally {
+            busy = false;
+          }
+        }, 300);
+      } catch (error) {
+        button.disabled = false;
+        showResult(false, "Camera unavailable", error.message);
+      }
     });
   }
 </script>

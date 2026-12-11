@@ -82,3 +82,10 @@ def test_callbacks_for_unknown_attempts_are_rejected(client, fest):
     assert client.get("/payments/mock/return?tran_id=nope&outcome=success").status_code == 400
     assert client.post("/payments/mock/ipn", data={"tran_id": "nope"}).status_code == 400
     assert client.get("/payments/bkash/return").status_code == 404  # not configured
+
+
+def test_the_scanner_fetches_its_fallback_qr_reader_only_with_a_pinned_hash(client, fest):
+    page = client.get("/scan/fest").text
+
+    assert "jsqr@1.4.0/dist/jsQR.js" in page  # an exact version, never "latest"
+    assert 'integrity: "sha384-' in page
