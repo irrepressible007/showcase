@@ -7,6 +7,7 @@ requires-python = ">=3.11"
 dependencies = [
     "Flask>=3.0,<4",
     "SQLAlchemy>=2.0,<3",
+    "alembic>=1.13,<2",
     "requests>=2.32,<3",
     "cryptography>=42",
     "segno>=1.6,<2",
@@ -26,7 +27,7 @@ build-backend = "setuptools.build_meta"
 include = ["nexopay_core*"]
 
 [tool.setuptools.package-data]
-nexopay_core = ["templates/*.html"]
+nexopay_core = ["templates/*.html", "migrations/*.py", "migrations/*.mako", "migrations/versions/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

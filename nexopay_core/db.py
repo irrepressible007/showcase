@@ -3,12 +3,21 @@ from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
-from sqlalchemy import ColumnElement, Engine, create_engine, event, update
+from sqlalchemy import ColumnElement, Engine, MetaData, create_engine, event, update
 from sqlalchemy.orm import DeclarativeBase, Session
+
+# Every unnamed constraint and index gets a predictable name, the same on SQLite
+# and Postgres, so a migration can refer to it by name on either.
+NAMING_CONVENTION = {
+    "pk": "pk_%(table_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "uq": "uq_%(table_name)s_%(column_0_name)s",
+    "ix": "ix_%(column_0_label)s",
+}
 
 
 class Base(DeclarativeBase):
-    pass
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
 def make_engine(url: str) -> Engine:

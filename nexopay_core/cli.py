@@ -7,8 +7,9 @@ from flask import Flask, current_app
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import schema
 from .checkout import expire_holds
-from .db import Base, atomic
+from .db import atomic
 from .models import Event, TicketType, utcnow
 from .payments.flow import reconcile
 
@@ -19,9 +20,16 @@ def _session() -> Session:
 
 @click.command("init-db")
 def init_db() -> None:
-    """Create the tables."""
-    Base.metadata.create_all(current_app.extensions["nexopay.engine"])
-    click.echo("Tables created.")
+    """Create the tables, or bring an existing database up to date. Safe to run on every deploy."""
+    schema.upgrade(current_app.config["DATABASE_URL"])
+    click.echo("Database is up to date.")
+
+
+@click.command("new-migration")
+@click.argument("message")
+def new_migration(message: str) -> None:
+    """Write a migration for model changes (the database must be up to date first)."""
+    schema.new_migration(current_app.config["DATABASE_URL"], message)
 
 
 @click.command("seed-demo")
@@ -77,5 +85,5 @@ def reconcile_command() -> None:
 
 
 def register_cli(app: Flask) -> None:
-    for command in (init_db, seed_demo, expire_holds_command, reconcile_command):
+    for command in (init_db, new_migration, seed_demo, expire_holds_command, reconcile_command):
         app.cli.add_command(command)

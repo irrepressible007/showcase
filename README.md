@@ -78,8 +78,12 @@ docker run -p 8000:8000 --env-file .env nexopay-core                    # gunico
 docker run --env-file .env nexopay-core flask --app nexopay_core init-db
 ```
 
-Use Postgres in production (`DATABASE_URL=postgresql+psycopg://…`). Two cron jobs keep holds and payments
-honest:
+Use Postgres in production (`DATABASE_URL=postgresql+psycopg://…`). `init-db` applies the migrations in
+`nexopay_core/migrations`, so it is safe to run on every deploy. After changing a model, run
+`flask --app nexopay_core new-migration "what changed"` and review the script it writes; a test fails if the
+models and the migrations ever disagree.
+
+Two cron jobs keep holds and payments honest:
 
 ```cron
 * * * * *   flask --app nexopay_core expire-holds
@@ -92,6 +96,7 @@ honest:
 nexopay_core/
   models.py        events, ticket tiers, orders, claims, payment attempts, tickets, scan log
   db.py            engine setup, atomic(), compare_and_set()
+  schema.py        migrations (Alembic); scripts in migrations/versions/
   checkout.py      stock holds, one-per-person claims, hold expiry
   fulfilment.py    the single "payment succeeded" contract; late and duplicate payments
   tickets.py       signed QR tokens, redemption, gate counts
