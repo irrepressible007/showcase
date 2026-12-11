@@ -83,6 +83,30 @@ TEST_POSTGRES_URL=postgresql+psycopg://user:pass@localhost/nexopay_test pytest  
 
 CI (`.github/workflows/tests.yml`) runs the suite on both databases.
 
+### Load test
+
+`scripts/loadtest.py` makes the same claim over real HTTP: it adds a one-tier event, sends every buyer through
+checkout and the mock gateway at once, then checks the database. Against `docker compose up` (gunicorn with 3
+sync workers and Postgres 17, in Docker on a laptop):
+
+```text
+$ MAX_HELD_PER_CLIENT=0 docker compose up -d       # every test buyer comes from one address
+$ python scripts/loadtest.py --database-url postgresql+psycopg://postgres:postgres@localhost:5432/nexopay \
+      --buyers 2000 --stock 200 --concurrency 200
+2000 buyers for 200 seats, 200 at a time, in 9.2s
+   1800  sold out
+    200  ticket
+checkout latency: median 731 ms, p95 1028 ms, max 1698 ms
+database: sold 200, held 0, tickets 200, paid orders 200
+  ok  nothing oversold
+  ok  every seat sold (200)
+  ok  one ticket per paid order
+  ok  no hold left behind
+  ok  every buyer told 'ticket' got one
+```
+
+CI runs it on every push with 1,000 buyers for 100 seats and fails if any check does.
+
 ## Deploy
 
 ```bash

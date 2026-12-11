@@ -29,3 +29,34 @@ jobs:
         env:
           TEST_POSTGRES_URL: ${{ matrix.database == 'postgres' && 'postgresql+psycopg://postgres:postgres@localhost:5432/nexopay_test' || '' }}
         run: pytest -q
+
+  # Many buyers, few seats, over HTTP against gunicorn and Postgres: fails if anything oversells.
+  loadtest:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: nexopay
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/nexopay
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[postgres,prod]"
+      - name: Start the app
+        env:
+          SECRET_KEY: ci-only
+          ALLOW_MOCK_PAYMENTS: "true"
+          MAX_HELD_PER_CLIENT: "0"  # every buyer comes from 127.0.0.1
+        run: |
+          flask --app nexopay_core init-db
+          gunicorn --bind 127.0.0.1:8000 --workers 3 --daemon wsgi:app
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8000/healthz && break; sleep 1; done
+      - run: python scripts/loadtest.py --url http://127.0.0.1:8000 --database-url "$DATABASE_URL" --buyers 1000 --stock 100
