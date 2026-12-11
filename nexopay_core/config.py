@@ -21,10 +21,18 @@ def provider_settings_from_env() -> dict[str, dict[str, Any]]:
     return settings
 
 
+def database_url(raw: str) -> str:
+    """Hosts hand out postgres:// URLs; SQLAlchemy needs to be told which driver to use."""
+    for prefix in ("postgres://", "postgresql://"):
+        if raw.startswith(prefix):
+            return "postgresql+psycopg://" + raw.removeprefix(prefix)
+    return raw
+
+
 def load_config() -> dict[str, Any]:
     return {
         "SECRET_KEY": os.environ.get("SECRET_KEY", ""),
-        "DATABASE_URL": os.environ.get("DATABASE_URL", "sqlite:///nexopay_core.db"),
+        "DATABASE_URL": database_url(os.environ.get("DATABASE_URL", "sqlite:///nexopay_core.db")),
         "SITE_URL": os.environ.get("SITE_URL", "http://127.0.0.1:5000").rstrip("/"),
         "HOLD_MINUTES": int(os.environ.get("HOLD_MINUTES", "10")),
         "HOLD_BEFORE_PAYMENT_MINUTES": int(os.environ.get("HOLD_BEFORE_PAYMENT_MINUTES", "3")),

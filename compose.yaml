@@ -1,0 +1,28 @@
+# The whole thing on Postgres: `docker compose up --build`, then open http://localhost:8000.
+# The scanner keys for the demo events are in the log (`docker compose logs web`).
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: nexopay
+    ports: ["5432:5432"]  # for scripts/loadtest.py
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      retries: 20
+
+  web:
+    build: .
+    ports: ["8000:8000"]
+    environment:
+      SECRET_KEY: local-only-not-a-secret
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@db/nexopay
+      SITE_URL: http://localhost:8000
+      ALLOW_MOCK_PAYMENTS: "true"
+      SEED_DEMO: "true"
+      RUN_JOBS: "true"
+      MAX_HELD_PER_CLIENT: ${MAX_HELD_PER_CLIENT:-20}
+    depends_on:
+      db:
+        condition: service_healthy

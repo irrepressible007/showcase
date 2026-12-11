@@ -86,12 +86,19 @@ CI (`.github/workflows/tests.yml`) runs the suite on both databases.
 ## Deploy
 
 ```bash
-docker build -t nexopay-core .
-docker run -p 8000:8000 --env-file .env nexopay-core                    # gunicorn, 3 workers
-docker run --env-file .env nexopay-core flask --app nexopay_core init-db
+docker compose up --build        # Postgres and the app on http://localhost:8000, demo events seeded
 ```
 
-Use Postgres in production (`DATABASE_URL=postgresql+psycopg://…`). `init-db` applies the migrations in
+The image's start script (`docker/start.sh`) applies migrations and serves with gunicorn on `$PORT`.
+`SEED_DEMO=true` adds the demo events, and `RUN_JOBS=true` runs the cron jobs below inside the container, for
+hosts without cron. `/healthz` answers once the app can reach its database.
+
+For a public demo, `render.yaml` sets up the app and a Postgres database on Render's free plan, paying with the
+mock gateway: New → Blueprint, choose the repository, then set `SITE_URL` to the service's address. It sets
+`PROXY_HOPS=1` so the hold limit sees each buyer's own address behind Render's proxy; elsewhere, set it to the
+number of proxies in front of the app, or leave it at 0 when there are none.
+
+Use Postgres in production (`DATABASE_URL=postgresql+psycopg://…`; a `postgres://` URL from a host works too). `init-db` applies the migrations in
 `nexopay_core/migrations`, so it is safe to run on every deploy. After changing a model, run
 `flask --app nexopay_core new-migration "what changed"` and review the script it writes; a test fails if the
 models and the migrations ever disagree.

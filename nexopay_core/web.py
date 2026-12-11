@@ -8,7 +8,7 @@ from decimal import Decimal
 import segno
 from flask import Blueprint, Flask, abort, current_app, g, jsonify, redirect, render_template, request, url_for
 from markupsafe import Markup
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from .checkout import Buyer, CheckoutError, available_stock, start_checkout
@@ -55,6 +55,13 @@ def event_or_404(slug: str) -> Event:
 
 def order_or_404(reference: str) -> Order:
     return db().scalars(select(Order).where(Order.reference == reference)).first() or abort(404)
+
+
+@bp.get("/healthz")
+def healthz():
+    """For the host's health check: the app is up and can reach its database."""
+    db().execute(text("SELECT 1"))
+    return "ok"
 
 
 # --- buying -----------------------------------------------------------------

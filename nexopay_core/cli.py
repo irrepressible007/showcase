@@ -1,4 +1,6 @@
 """Setup and cron commands: `flask --app nexopay_core <command>`."""
+import logging
+import time
 from datetime import timedelta
 from decimal import Decimal
 
@@ -13,6 +15,8 @@ from .db import atomic
 from .models import Event, Refund, RefundStatus, TicketType, utcnow
 from .payments.flow import reconcile
 from .refunds import mark_refunded, process_refunds, retry_refund
+
+log = logging.getLogger(__name__)
 
 
 def _session() -> Session:
@@ -139,9 +143,35 @@ def mark_refunded_command(refund_id: int, reference: str) -> None:
     click.echo(f"Refund #{refund_id} marked refunded.")
 
 
+@click.command("run-jobs")
+@click.option("--every", default=60, show_default=True, help="Seconds between rounds.")
+@click.option("--once", is_flag=True, help="Run one round and exit.")
+def run_jobs(every: int, once: bool) -> None:
+    """Run expire-holds, reconcile and process-refunds in a loop, for hosts without cron."""
+    providers = current_app.extensions["nexopay.providers"]
+    jobs = {
+        "expire-holds": lambda session: {"released": expire_holds(session)},
+        "reconcile": lambda session: reconcile(session, providers),
+        "process-refunds": lambda session: process_refunds(session, providers),
+    }
+    while True:
+        for name, job in jobs.items():
+            try:
+                with _session() as session:
+                    stats = job(session)
+            except Exception:  # one failing job must not stop the others, or the next round
+                log.exception("%s failed", name)
+                continue
+            if any(stats.values()):
+                click.echo(f"{name}: " + ", ".join(f"{key}: {value}" for key, value in stats.items()))
+        if once:
+            return
+        time.sleep(every)
+
+
 def register_cli(app: Flask) -> None:
     for command in (
         init_db, new_migration, seed_demo, expire_holds_command, reconcile_command,
-        process_refunds_command, list_refunds, retry_refund_command, mark_refunded_command,
+        process_refunds_command, list_refunds, retry_refund_command, mark_refunded_command, run_jobs,
     ):
         app.cli.add_command(command)
