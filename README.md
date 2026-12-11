@@ -28,6 +28,7 @@ these callbacks can be lost, retried or forged. The system has to:
 | Many gateways | Providers are pure adapters (`initiate` / `confirm` / `verify`) that report an `Outcome`. They never touch orders. | `payments/base.py` |
 | One success path | Every gateway, free orders and the reconciliation job all go through `record_success`, which is idempotent. A gateway transaction id is unique, so it can pay for only one attempt. | `fulfilment.py` |
 | Late and duplicate money | A payment after the hold expired is honoured if stock remains, otherwise a `Refund` is recorded. A second payment for a paid order is recorded as a refund, never as extra tickets. | `fulfilment._accept_late_payment` |
+| Paying refunds back | A refund goes to its gateway at most once: a compare-and-set claims it before the request is sent. If the reply is lost, the refund is looked up later, never sent again blind. An answer that might mean money moved without our knowing goes to a person. | `refunds.py` |
 | Lost callbacks | A cron job asks each gateway about attempts left unconfirmed and gives up after 24 h. | `payments/flow.reconcile` |
 | Forged tickets | The QR code holds `ticket-id.HMAC-SHA256`. A printed 10-character code is the fallback. | `tickets.py` |
 | Double entry | Redemption is one conditional `UPDATE`. A second scan, or two gates scanning at once, gets "Already used". Every scan is logged. | `tickets.redeem_ticket` |
@@ -95,16 +96,36 @@ Use Postgres in production (`DATABASE_URL=postgresql+psycopg://…`). `init-db` 
 `flask --app nexopay_core new-migration "what changed"` and review the script it writes; a test fails if the
 models and the migrations ever disagree.
 
-Two cron jobs keep holds and payments honest:
+Three cron jobs keep holds, payments and refunds honest:
 
 ```cron
-* * * * *   flask --app nexopay_core expire-holds
-*/3 * * * * flask --app nexopay_core reconcile
+* * * * *    flask --app nexopay_core expire-holds
+*/3 * * * *  flask --app nexopay_core reconcile
+*/10 * * * * flask --app nexopay_core process-refunds
 ```
 
 Stock doesn't depend on the first job running on time: before it reserves anything, checkout releases the
 expired holds of the event it is selling, and the event page already counts them as available. On a host
 without cron, holds still come back.
+
+## Refunds
+
+A payment that can't become tickets (a duplicate, or one that arrived after its tier sold out) is owed back.
+`process-refunds` pays it through the gateway it came from:
+
+| Status | Meaning | What happens next |
+|---|---|---|
+| `due` | recorded, not sent yet | the next run sends it |
+| `processing` | sent, or perhaps sent if the reply was lost | looked up after 5 minutes, and again until it settles |
+| `refunded` | the gateway paid it | nothing; the buyer's order page says so |
+| `failed` | the gateway refused, so no money moved | `retry-refund ID` once the cause is fixed |
+| `review` | unclear whether money moved, or the gateway has no refund API (Nagad, here) | a person checks the merchant panel, then runs `retry-refund ID` or `mark-refunded ID --reference …` |
+
+`flask --app nexopay_core refunds` lists every refund not yet paid and what it is waiting for. bKash refunds
+settle at once and can be looked up by the original payment, so a lost reply sorts itself out. SSLCommerz
+settles later and finds a refund only by the id from its reply, so a refund whose reply was lost goes to review.
+The refund calls follow each gateway's published API and are tested against a fake HTTP client, like the
+payment adapters; try them in the sandbox before relying on them.
 
 ## Layout
 
@@ -115,6 +136,7 @@ nexopay_core/
   schema.py        migrations (Alembic); scripts in migrations/versions/
   checkout.py      stock holds, one-per-person claims, hold expiry
   fulfilment.py    the single "payment succeeded" contract; late and duplicate payments
+  refunds.py       paying refunds through the gateways, once each
   tickets.py       signed QR tokens, redemption, gate counts
   payments/
     base.py        PaymentProvider interface, Outcome, Redirect
@@ -122,14 +144,14 @@ nexopay_core/
     bkash.py  nagad.py  sslcommerz.py  mock.py
     http.py        timeouts, PaymentError, token cache
   web.py           Flask routes: buying, gateway callbacks, scanner API
-  cli.py           init-db, seed-demo, expire-holds, reconcile
+  cli.py           init-db, seed-demo, cron jobs, refund commands
 tests/
 ```
 
 ## Not included
 
 The full Nexopay platform also has accounts, organizer onboarding and dashboards, a staff control room,
-emailed PDF tickets, refunds paid through gateway APIs, Bangla/English content and the Upay and Pathao Pay
+emailed PDF tickets, Bangla/English content and the Upay and Pathao Pay
 gateways. They are left out to keep this to the part worth discussing. Without accounts here, the
 unguessable order URL is the buyer's key to their tickets.
 

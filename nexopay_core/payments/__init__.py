@@ -2,7 +2,7 @@
 from collections.abc import Mapping
 from typing import Any
 
-from .base import CallbackRef, Outcome, PaymentProvider, Redirect
+from .base import CallbackRef, Outcome, PaymentProvider, Redirect, RefundResult
 from .bkash import BkashProvider
 from .http import PaymentError
 from .mock import MockProvider
@@ -20,6 +20,7 @@ __all__ = [
     "PaymentError",
     "PaymentProvider",
     "Redirect",
+    "RefundResult",
     "build_providers",
 ]
 

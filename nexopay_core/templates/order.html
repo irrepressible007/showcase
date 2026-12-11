@@ -10,6 +10,14 @@
   <div class="notice" role="alert">That payment didn't go through. Your tickets are still held for a few minutes.</div>
 {% endif %}
 
+{% for refund in order.refunds %}
+  <div class="notice{% if refund.status == 'refunded' %} ok{% endif %}" role="status">
+    {% if refund.status == "refunded" %}{{ refund.amount | money }} was refunded to your account.
+    {% else %}{{ refund.amount | money }} is being refunded to your account.{% endif %}
+    <span class="muted">{{ refund.reason }}</span>
+  </div>
+{% endfor %}
+
 {% if order.status == "paid" %}
   <div class="notice ok">Paid. Show a QR code at the gate; each one admits one person once.</div>
   <div class="tickets">

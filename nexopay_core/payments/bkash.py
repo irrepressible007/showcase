@@ -4,8 +4,12 @@ bKash Tokenized Checkout (v1.2.0-beta).
 grant token -> create payment (bkashURL) -> the buyer approves in bKash ->
 bKash redirects back with ?paymentID=...&status=... -> we *execute* the payment
 server-side. Only an executed payment whose invoice and amount match counts.
+
+Refunds go to /payment/refund with the payment's paymentID and trxID. The same
+endpoint without an amount reports the refund already made, so a refund whose
+reply was lost can be looked up rather than sent again.
 """
-from .base import CallbackRef, Outcome, Params, PaymentProvider, Redirect
+from .base import CallbackRef, Outcome, Params, PaymentProvider, Redirect, RefundResult
 from .http import PaymentError, TokenCache
 
 SANDBOX = "https://tokenized.sandbox.bka.sh/v1.2.0-beta"
@@ -19,6 +23,7 @@ class BkashProvider(PaymentProvider):
     REQUIRED = ("app_key", "app_secret", "username", "password")
     OPTIONAL = ("base_url",)
     tokens = TokenCache()
+    supports_refunds = True
 
     @property
     def base(self) -> str:
@@ -112,3 +117,35 @@ class BkashProvider(PaymentProvider):
             and data.get("merchantInvoiceNumber", attempt.tran_id) == attempt.tran_id
             and self.same_amount(data.get("amount"), attempt)
         )
+
+    def refund(self, attempt, refund):
+        data = self._post(
+            "/tokenized/checkout/payment/refund",
+            {
+                "paymentID": attempt.provider_ref,
+                "trxID": attempt.provider_txn_id,
+                "amount": f"{refund.amount:.2f}",
+                "sku": "ticket",
+                "reason": refund.reason[:255],
+            },
+        )
+        return self._refund_result(refund, data, lookup=False)
+
+    def refund_status(self, attempt, refund):
+        data = self._post(
+            "/tokenized/checkout/payment/refund", {"paymentID": attempt.provider_ref, "trxID": attempt.provider_txn_id}
+        )
+        return self._refund_result(refund, data, lookup=True)
+
+    def _refund_result(self, refund, data: dict, *, lookup: bool) -> RefundResult:
+        if data.get("transactionStatus") == "Completed" and data.get("refundTrxID"):
+            if self.same_amount(data.get("amount"), refund):
+                return RefundResult.refunded(data["refundTrxID"], data)
+            return RefundResult.unclear(f"bKash refunded {data.get('amount')}, not {refund.amount}", data)
+        code = data.get("statusCode") or data.get("errorCode")
+        if code and code != "0000":
+            note = f"bKash: {data.get('statusMessage') or data.get('errorMessage') or code}"
+            # A refused refund request moved no money. An error from the lookup
+            # proves nothing either way, so that goes to a person.
+            return RefundResult.unclear(note, data) if lookup else RefundResult.refused(note, data)
+        return RefundResult.processing(data.get("refundTrxID", ""), data)

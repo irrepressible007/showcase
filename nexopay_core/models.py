@@ -115,6 +115,7 @@ class Order(Base):
     attempts: Mapped[list["PaymentAttempt"]] = relationship(
         back_populates="order", order_by="PaymentAttempt.id"
     )
+    refunds: Mapped[list["Refund"]] = relationship(back_populates="order", order_by="Refund.id")
 
 
 class OrderItem(Base):
@@ -146,6 +147,17 @@ class PurchaseClaim(Base):
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"))
 
 
+class GatewayLog:
+    """An audit trail of what a gateway sent us, kept with the row it is about."""
+
+    log: Mapped[list[dict]] = mapped_column(JSON, default=list)
+
+    def add_log(self, step: str, data: object) -> None:
+        """Append a gateway payload (reassigned, so the JSON column is saved)."""
+        entry = {"step": step, "at": utcnow().isoformat(timespec="seconds"), "data": data}
+        self.log = [*(self.log or []), entry]
+
+
 class AttemptStatus(StrEnum):
     INITIATED = "initiated"
     SUCCEEDED = "succeeded"
@@ -153,7 +165,7 @@ class AttemptStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
-class PaymentAttempt(Base):
+class PaymentAttempt(GatewayLog, Base):
     """
     One try at paying an order through one gateway. (provider, provider_txn_id)
     is unique, so one gateway transaction can never pay for two attempts.
@@ -170,20 +182,26 @@ class PaymentAttempt(Base):
     status: Mapped[str] = mapped_column(String(12), default=AttemptStatus.INITIATED, index=True)
     provider_ref: Mapped[str] = mapped_column(String(128), default="", index=True)  # the gateway's payment id
     provider_txn_id: Mapped[str | None] = mapped_column(String(128))  # the gateway's final transaction id
-    log: Mapped[list[dict]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     completed_at: Mapped[datetime | None]
 
     order: Mapped[Order] = relationship(back_populates="attempts")
 
-    def add_log(self, step: str, data: object) -> None:
-        """Append a gateway payload to the audit trail (reassigned so the JSON column is saved)."""
-        entry = {"step": step, "at": utcnow().isoformat(timespec="seconds"), "data": data}
-        self.log = [*(self.log or []), entry]
+
+class RefundStatus(StrEnum):
+    DUE = "due"  # recorded, not yet sent to the gateway
+    PROCESSING = "processing"  # sent (or maybe sent); waiting for the gateway to settle it
+    REFUNDED = "refunded"
+    FAILED = "failed"  # the gateway refused; nothing was paid, so retrying is safe
+    REVIEW = "review"  # a person must check the gateway's merchant panel before anything else happens
 
 
-class Refund(Base):
-    """Money owed back: a duplicate payment, or one that arrived after its tickets were gone."""
+class Refund(GatewayLog, Base):
+    """
+    Money owed back: a duplicate payment, or one that arrived after its tickets
+    were gone. Always the whole amount of one payment attempt (attempt_id is
+    unique), and sent to the gateway at most once: see refunds.py.
+    """
 
     __tablename__ = "refunds"
 
@@ -192,8 +210,15 @@ class Refund(Base):
     attempt_id: Mapped[int] = mapped_column(ForeignKey("payment_attempts.id"), unique=True)
     amount: Mapped[Decimal] = mapped_column(Money)
     reason: Mapped[str] = mapped_column(String(300))
-    status: Mapped[str] = mapped_column(String(12), default="due")
+    status: Mapped[str] = mapped_column(String(12), default=RefundStatus.DUE, index=True)
+    note: Mapped[str] = mapped_column(String(300), default="")  # why it failed or needs review
+    provider_refund_id: Mapped[str | None] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    requested_at: Mapped[datetime | None]  # when it was sent to the gateway
+    completed_at: Mapped[datetime | None]
+
+    order: Mapped[Order] = relationship(back_populates="refunds")
+    attempt: Mapped[PaymentAttempt] = relationship()
 
 
 class TicketStatus(StrEnum):

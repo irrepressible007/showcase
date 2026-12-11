@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 from . import schema
 from .checkout import expire_holds
 from .db import atomic
-from .models import Event, TicketType, utcnow
+from .models import Event, Refund, RefundStatus, TicketType, utcnow
 from .payments.flow import reconcile
+from .refunds import mark_refunded, process_refunds, retry_refund
 
 
 def _session() -> Session:
@@ -84,6 +85,63 @@ def reconcile_command() -> None:
     click.echo(", ".join(f"{key}: {value}" for key, value in stats.items()))
 
 
+@click.command("process-refunds")
+def process_refunds_command() -> None:
+    """Pay due refunds through the gateways and settle ones already sent (cron: every 10 minutes)."""
+    with _session() as session:
+        stats = process_refunds(session, current_app.extensions["nexopay.providers"])
+    click.echo(", ".join(f"{key}: {value}" for key, value in stats.items()))
+
+
+@click.command("refunds")
+def list_refunds() -> None:
+    """Refunds not paid yet, and what each is waiting for."""
+    with _session() as session:
+        refunds = session.scalars(
+            select(Refund).where(Refund.status != RefundStatus.REFUNDED).order_by(Refund.id)
+        ).all()
+        if not refunds:
+            click.echo("Nothing owed.")
+        for refund in refunds:
+            click.echo(
+                f"#{refund.id}  {refund.order.reference}  {refund.amount} BDT via {refund.attempt.provider}  "
+                f"[{refund.status}]  {refund.note or refund.reason}"
+            )
+
+
+@click.command("retry-refund")
+@click.argument("refund_id", type=int)
+def retry_refund_command(refund_id: int) -> None:
+    """Send a failed refund again, or one in review that the merchant panel shows was never paid."""
+    with _session() as session:
+        refund = session.get(Refund, refund_id)
+        if refund is None:
+            raise click.ClickException(f"No refund #{refund_id}.")
+        if refund.status == RefundStatus.REVIEW:
+            click.confirm(
+                "This refund is in review: the gateway may already have paid it. Retry only if its merchant "
+                "panel shows no refund for this payment. Retry?",
+                abort=True,
+            )
+        if not retry_refund(session, refund_id):
+            raise click.ClickException(f"Refund #{refund_id} is {refund.status}; only failed or review can retry.")
+    click.echo(f"Refund #{refund_id} will be sent on the next process-refunds run.")
+
+
+@click.command("mark-refunded")
+@click.argument("refund_id", type=int)
+@click.option("--reference", required=True, help="The refund's id in the gateway's merchant panel.")
+def mark_refunded_command(refund_id: int, reference: str) -> None:
+    """Record a refund that was paid by hand from the gateway's merchant panel."""
+    with _session() as session:
+        if not mark_refunded(session, refund_id, reference):
+            raise click.ClickException(f"Refund #{refund_id} doesn't exist, is already paid, or is still in flight.")
+    click.echo(f"Refund #{refund_id} marked refunded.")
+
+
 def register_cli(app: Flask) -> None:
-    for command in (init_db, new_migration, seed_demo, expire_holds_command, reconcile_command):
+    for command in (
+        init_db, new_migration, seed_demo, expire_holds_command, reconcile_command,
+        process_refunds_command, list_refunds, retry_refund_command, mark_refunded_command,
+    ):
         app.cli.add_command(command)

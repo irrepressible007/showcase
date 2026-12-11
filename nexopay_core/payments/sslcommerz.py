@@ -5,17 +5,21 @@ stays with them rather than with us.
 session init -> the buyer pays on GatewayPageURL -> SSLCommerz POSTs the buyer
 back to our success/fail/cancel URL and separately POSTs an IPN -> both are
 re-checked with the Validation API before anything is trusted.
+
+Refunds are requested by bank_tran_id and settle later; SSLCommerz answers
+with a refund_ref_id, the only key its refund lookup accepts.
 """
 from collections.abc import Mapping
 from datetime import timedelta
 
 from ..models import utcnow
-from .base import CallbackRef, Outcome, Params, PaymentProvider, Redirect
+from .base import CallbackRef, Outcome, Params, PaymentProvider, Redirect, RefundResult
 from .http import PaymentError
 
 SANDBOX = "https://sandbox.sslcommerz.com"
 LIVE = "https://securepay.sslcommerz.com"
 VALID = {"VALID", "VALIDATED"}
+REFUND_API = "/validator/api/merchantTransIDvalidationAPI.php"
 
 
 def _redact(data: Mapping) -> dict:
@@ -27,6 +31,7 @@ class SSLCommerzProvider(PaymentProvider):
     code = "sslcommerz"
     label = "Card (Visa / Mastercard)"
     REQUIRED = ("store_id", "store_password")
+    supports_refunds = True
 
     @property
     def base(self) -> str:
@@ -109,3 +114,43 @@ class SSLCommerzProvider(PaymentProvider):
         if str(data.get("no_of_trans_found")) == "0" and attempt.created_at < utcnow() - timedelta(hours=2):
             return Outcome.cancelled(_redact(data))  # never paid: the buyer walked away
         return Outcome.pending(_redact(data))
+
+    def refund(self, attempt, refund):
+        data = self._call(
+            "GET",
+            f"{self.base}{REFUND_API}",
+            params={
+                "bank_tran_id": attempt.provider_txn_id,
+                "refund_amount": f"{refund.amount:.2f}",
+                "refund_remarks": refund.reason[:255],
+                "refe_id": f"{attempt.tran_id}-R",
+                **self._auth,
+                "format": "json",
+            },
+        )
+        reason = data.get("errorReason") or ""
+        if data.get("APIConnect") != "DONE":  # the request itself was turned away
+            return RefundResult.refused(f"SSLCommerz: {data.get('APIConnect')} {reason}".strip(), _redact(data))
+        if data.get("status") == "failed":
+            return RefundResult.refused(f"SSLCommerz: {reason or 'refund refused'}", _redact(data))
+        if data.get("status") in ("success", "processing"):
+            return RefundResult.processing(data.get("refund_ref_id", ""), _redact(data))
+        return RefundResult.unclear(f"SSLCommerz: unexpected refund status {data.get('status')!r}", _redact(data))
+
+    def refund_status(self, attempt, refund):
+        if not refund.provider_refund_id:
+            return None  # SSLCommerz finds a refund only by its own refund_ref_id
+        data = self._call(
+            "GET",
+            f"{self.base}{REFUND_API}",
+            params={"refund_ref_id": refund.provider_refund_id, **self._auth, "format": "json"},
+        )
+        status, reason = data.get("status"), data.get("errorReason") or ""
+        if data.get("APIConnect") == "DONE" and status == "refunded":
+            return RefundResult.refunded(refund.provider_refund_id, _redact(data))
+        if status == "processing":
+            return RefundResult.processing(refund.provider_refund_id, _redact(data))
+        if status == "cancelled":
+            return RefundResult.refused(f"SSLCommerz cancelled the refund: {reason}".strip(), _redact(data))
+        return RefundResult.unclear(f"SSLCommerz refund lookup: {status or data.get('APIConnect')} {reason}".strip(),
+                                    _redact(data))

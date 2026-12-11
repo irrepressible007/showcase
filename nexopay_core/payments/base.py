@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, ClassVar
 from urllib.parse import urlencode
 
-from ..models import AttemptStatus, Order, PaymentAttempt
+from ..models import AttemptStatus, Order, PaymentAttempt, Refund, RefundStatus
 from .http import HttpCall, call
 
 Params = Mapping[str, str]
@@ -44,6 +44,34 @@ class Outcome:
     def pending(cls, payload: Mapping[str, Any] | None = None) -> "Outcome":
         """Not settled yet; reconciliation will ask again."""
         return cls(AttemptStatus.INITIATED, payload=dict(payload or {}))
+
+
+@dataclass(frozen=True)
+class RefundResult:
+    """What the gateway says about one refund."""
+
+    status: RefundStatus  # REFUNDED, PROCESSING (accepted, not settled), FAILED (refused) or REVIEW
+    provider_refund_id: str = ""
+    note: str = ""
+    payload: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def refunded(cls, provider_refund_id: str, payload: Mapping[str, Any]) -> "RefundResult":
+        return cls(RefundStatus.REFUNDED, str(provider_refund_id), payload=dict(payload))
+
+    @classmethod
+    def processing(cls, provider_refund_id: str, payload: Mapping[str, Any]) -> "RefundResult":
+        return cls(RefundStatus.PROCESSING, str(provider_refund_id or ""), payload=dict(payload))
+
+    @classmethod
+    def refused(cls, note: str, payload: Mapping[str, Any]) -> "RefundResult":
+        """The gateway turned the request down, so no money moved."""
+        return cls(RefundStatus.FAILED, note=note[:300], payload=dict(payload))
+
+    @classmethod
+    def unclear(cls, note: str, payload: Mapping[str, Any]) -> "RefundResult":
+        """An answer that might mean money moved: a person has to look."""
+        return cls(RefundStatus.REVIEW, note=note[:300], payload=dict(payload))
 
 
 @dataclass(frozen=True)
@@ -90,9 +118,9 @@ class PaymentProvider(ABC):
         return self.http(method, url, provider=self.code, **kwargs)
 
     @staticmethod
-    def same_amount(value: Any, attempt: PaymentAttempt) -> bool:
+    def same_amount(value: Any, record: PaymentAttempt | Refund) -> bool:
         try:
-            return Decimal(str(value)) == attempt.amount
+            return Decimal(str(value)) == record.amount
         except InvalidOperation:
             return False
 
@@ -114,3 +142,19 @@ class PaymentProvider(ABC):
     @abstractmethod
     def verify(self, attempt: PaymentAttempt) -> Outcome:
         """Ask the gateway for the attempt's current state (used by reconciliation)."""
+
+    # Refunds. A gateway without a refund API leaves supports_refunds off, and its
+    # refunds go straight to review, to be paid from the merchant panel.
+    supports_refunds: ClassVar[bool] = False
+
+    def refund(self, attempt: PaymentAttempt, refund: Refund) -> RefundResult:
+        """
+        Ask the gateway to pay refund.amount back on this attempt's transaction.
+        Called at most once per refund. Raise PaymentError when the answer is lost:
+        then nobody knows whether the gateway acted, and refund_status finds out.
+        """
+        raise NotImplementedError
+
+    def refund_status(self, attempt: PaymentAttempt, refund: Refund) -> RefundResult | None:
+        """What became of a refund already requested, or None if the gateway can't be asked."""
+        return None
