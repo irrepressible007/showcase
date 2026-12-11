@@ -71,13 +71,15 @@ Real gateways switch on when their credentials are set (see `.env.example`); all
 pytest
 ```
 
-52 tests cover overselling, the one-per-person rule, hold expiry, idempotent and duplicate payments, late
-payments, reconciliation, each gateway adapter against a fake HTTP client, and the whole flow over HTTP. The
-Nagad tests generate real RSA key pairs and check that requests are encrypted to the gateway and signed by us.
+94 tests cover overselling, the one-per-person rule, hold expiry and the hoarding limits, idempotent and
+duplicate payments, late payments, reconciliation, refunds sent at most once (lost replies and racing workers
+included), each gateway adapter against a fake HTTP client, the migrations against the models, and the whole
+flow over HTTP. The Nagad tests generate real RSA key pairs and check that requests are encrypted to the
+gateway and signed by us.
 
 The concurrency tests start up to 12 threads at once. SQLite runs one write transaction at a time, so locally
-they only show the logic holds when transactions are serialized. To race the transactions for real, run
-against Postgres:
+they only show the logic holds when transactions are serialized, and one refund race test runs only on
+Postgres. To race the transactions for real, run against Postgres:
 
 ```bash
 TEST_POSTGRES_URL=postgresql+psycopg://user:pass@localhost/nexopay_test pytest   # needs .[postgres]
@@ -124,10 +126,10 @@ mock gateway: New → Blueprint, choose the repository, then set `SITE_URL` to t
 `PROXY_HOPS=1` so the hold limit sees each buyer's own address behind Render's proxy; elsewhere, set it to the
 number of proxies in front of the app, or leave it at 0 when there are none.
 
-Use Postgres in production (`DATABASE_URL=postgresql+psycopg://…`; a `postgres://` URL from a host works too). `init-db` applies the migrations in
-`nexopay_core/migrations`, so it is safe to run on every deploy. After changing a model, run
-`flask --app nexopay_core new-migration "what changed"` and review the script it writes; a test fails if the
-models and the migrations ever disagree.
+Use Postgres in production (`DATABASE_URL=postgresql+psycopg://…`; a host's `postgres://` URL works too).
+`init-db` applies the migrations in `nexopay_core/migrations`, so it is safe to run on every deploy. After
+changing a model, run `flask --app nexopay_core new-migration "what changed"` and review the script it writes;
+a test fails if the models and the migrations ever disagree.
 
 Three cron jobs keep holds, payments and refunds honest:
 
@@ -172,21 +174,25 @@ nexopay_core/
   refunds.py       paying refunds through the gateways, once each
   tickets.py       signed QR tokens, redemption, gate counts
   payments/
-    base.py        PaymentProvider interface, Outcome, Redirect
+    base.py        PaymentProvider interface, Outcome, Redirect, RefundResult
     flow.py        start payment, handle callbacks, reconcile
     bkash.py  nagad.py  sslcommerz.py  mock.py
     http.py        timeouts, PaymentError, token cache
   web.py           Flask routes: buying, gateway callbacks, scanner API
   cli.py           init-db, seed-demo, cron jobs, refund commands
 tests/
+scripts/loadtest.py  many buyers, few seats, over HTTP
+docker/start.sh      container start: migrate, optionally seed and run jobs, serve
+docs/                design notes
 ```
 
 ## Not included
 
 The full Nexopay platform also has accounts, organizer onboarding and dashboards, a staff control room,
-emailed PDF tickets, Bangla/English content and the Upay and Pathao Pay
-gateways. They are left out to keep this to the part worth discussing. Without accounts here, the
-unguessable order URL is the buyer's key to their tickets.
+emailed PDF tickets, Bangla/English content and the Upay and Pathao Pay gateways. They are left out to keep
+this to the part worth discussing. Without accounts here, the unguessable order URL is the buyer's key to
+their tickets. Gates need a connection to check tickets in; `docs/offline-gates.md` designs an offline mode
+and what it would cost.
 
 ## Provenance
 
