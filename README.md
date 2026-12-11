@@ -14,7 +14,8 @@ these callbacks can be lost, retried or forged. The system has to:
 - **never oversell** a tier, even when many buyers hit "pay" at the same moment;
 - **never lose a payment**: one that is retried, duplicated, late or never confirmed must still end up as
   either tickets or a recorded refund;
-- **never let one QR code admit two people**, because a screenshot of a ticket is as good as the ticket.
+- **never let one QR code admit two people**, because a screenshot of a ticket is as good as the ticket;
+- **not let a script hold every seat** with made-up names, emails and numbers until real buyers give up.
 
 ## How it works
 
@@ -22,6 +23,7 @@ these callbacks can be lost, retried or forged. The system has to:
 |---|---|---|
 | Overselling | No read-then-write. One conditional `UPDATE … SET held = held + n WHERE stock - sold - held >= n`; the losing request matches zero rows. A `CHECK (sold + held <= stock)` constraint backs it up. | `checkout.py` |
 | State changes under races | Every transition (order pending→paid/expired, attempt →succeeded, ticket valid→redeemed) is a single compare-and-set `UPDATE`; exactly one racer wins. | `db.compare_and_set` |
+| Seat hoarding | A hold lasts 3 minutes until the buyer reaches a gateway, then until a fixed deadline. Each network may hold at most 20 unpaid seats per event, counted by an HMAC of its address (IPv6 by /64). | `checkout.py`, `flow.start_payment` |
 | One per person | A unique index on `(ticket_type, identity)` with identities by email *and* normalised phone, not an `if` in code. | `PurchaseClaim` |
 | Many gateways | Providers are pure adapters (`initiate` / `confirm` / `verify`) that report an `Outcome`. They never touch orders. | `payments/base.py` |
 | One success path | Every gateway, free orders and the reconciliation job all go through `record_success`, which is idempotent. A gateway transaction id is unique, so it can pay for only one attempt. | `fulfilment.py` |
@@ -29,6 +31,16 @@ these callbacks can be lost, retried or forged. The system has to:
 | Lost callbacks | A cron job asks each gateway about attempts left unconfirmed and gives up after 24 h. | `payments/flow.reconcile` |
 | Forged tickets | The QR code holds `ticket-id.HMAC-SHA256`. A printed 10-character code is the fallback. | `tickets.py` |
 | Double entry | Redemption is one conditional `UPDATE`. A second scan, or two gates scanning at once, gets "Already used". Every scan is logged. | `tickets.redeem_ticket` |
+
+Seat hoarding has no complete fix without verified identities, so these defences only raise its cost.
+An order that never reaches a gateway, the usual shape of a hoarding script, gives its seats back in 3 minutes
+instead of 10; starting a payment moves the hold to `pay_by` and no further, so retrying can't keep seats
+forever. The per-network limit is deliberately generous because Bangladeshi carriers put many real buyers behind
+one address (carrier-grade NAT), and a script with many addresses gets past it. It is also a plain count rather
+than an atomic guard: two racing requests overshoot by an order each, which doesn't matter for a rate limit, while
+stock keeps its atomic guard. The real fixes cost money or friction: an SMS one-time code at checkout, which
+proves the phone number that the one-per-person rule already keys on, or a queue that admits buyers in batches
+when sales open.
 
 Callback parameters are never trusted: each adapter confirms success with the gateway's own API and checks
 the invoice and amount before reporting it.

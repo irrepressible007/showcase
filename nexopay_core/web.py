@@ -1,5 +1,6 @@
 """HTTP layer: buyer pages, gateway callbacks, and the gate scanner's JSON endpoint."""
 import hmac
+import ipaddress
 import logging
 from datetime import UTC
 from decimal import Decimal
@@ -93,7 +94,10 @@ def checkout(slug: str):
             quantities=quantities,
             buyer=Buyer(form.get("name", ""), form.get("email", ""), form.get("phone", "")),
             hold_minutes=current_app.config["HOLD_MINUTES"],
+            hold_before_payment_minutes=current_app.config["HOLD_BEFORE_PAYMENT_MINUTES"],
             order_limit=current_app.config["MAX_TICKETS_PER_ORDER"],
+            client_key=client_key(request.remote_addr, current_app.secret_key),
+            max_held_per_client=current_app.config["MAX_HELD_PER_CLIENT"],
         )
     except CheckoutError as exc:
         return render_event(event, error=str(exc), form=form, status=422)
@@ -208,7 +212,24 @@ def redeem(slug: str):
     return jsonify(payload)
 
 
-# --- template helpers -------------------------------------------------------
+# --- helpers ----------------------------------------------------------------
+
+def client_key(remote_addr: str | None, secret: str) -> str:
+    """
+    Who is asking, for the hold limit: an HMAC of the buyer's network, so raw IP
+    addresses are never stored. An IPv6 user usually controls a whole /64 and can
+    switch addresses within it at will, so the /64 is what counts.
+    """
+    try:
+        ip = ipaddress.ip_address(remote_addr or "")
+    except ValueError:
+        return ""
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    network = ipaddress.ip_network(f"{ip}/{64 if ip.version == 6 else 32}", strict=False)
+    return hmac.new(secret.encode(), str(network).encode(), "sha256").hexdigest()[:32]
+
+
 
 def money(value: Decimal) -> str:
     return "Free" if value == 0 else f"৳{value:,.2f}"

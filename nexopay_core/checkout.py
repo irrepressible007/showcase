@@ -83,9 +83,18 @@ def start_checkout(
     quantities: Mapping[object, object],
     buyer: Buyer,
     hold_minutes: int = 10,
+    hold_before_payment_minutes: int | None = None,
     order_limit: int = 10,
+    client_key: str = "",
+    max_held_per_client: int = 0,
     now: datetime | None = None,
 ) -> Order:
+    """
+    Hold the chosen tickets for an order. Stock is held for hold_before_payment_minutes,
+    then for up to hold_minutes in all once the buyer starts paying (see
+    payments.flow.start_payment): an order that never reaches a gateway, the usual
+    shape of a bot holding seats, gives its tickets back sooner.
+    """
     wanted = _clean_quantities(quantities)
     if sum(wanted.values()) > order_limit:
         raise CheckoutError(f"You can buy at most {order_limit} tickets in one order.")
@@ -113,6 +122,14 @@ def start_checkout(
         }
         if tiers.keys() != wanted.keys():
             raise CheckoutError("One of the selected tickets is not available.")
+        if max_held_per_client and client_key:
+            # A rate limit, not an invariant like stock: two requests racing past it
+            # overshoot by an order each, which is harmless, so a plain count will do.
+            if held_by_client(session, event.id, client_key, now) + sum(wanted.values()) > max_held_per_client:
+                raise CheckoutError(
+                    "Too many unpaid tickets are being held from your network right now. "
+                    "Finish paying for them or wait a few minutes, then try again."
+                )
 
         order = Order(
             event_id=event.id,
@@ -122,7 +139,9 @@ def start_checkout(
             status=OrderStatus.PENDING,
             total=Decimal("0"),
             created_at=now,
-            expires_at=now + timedelta(minutes=hold_minutes),
+            expires_at=now + timedelta(minutes=min(hold_before_payment_minutes or hold_minutes, hold_minutes)),
+            pay_by=now + timedelta(minutes=hold_minutes),
+            client_key=client_key,
         )
         session.add(order)
         session.flush()  # the order id is needed for the claims below
@@ -190,6 +209,20 @@ def expire_holds(
             expired += 1
     session.commit()
     return expired
+
+
+def held_by_client(session: Session, event_id: int, client_key: str, now: datetime) -> int:
+    """Tickets for this event in unpaid orders from one network that are still on hold."""
+    return session.scalar(
+        select(func.coalesce(func.sum(OrderItem.quantity), 0))
+        .join(Order, Order.id == OrderItem.order_id)
+        .where(
+            Order.event_id == event_id,
+            Order.client_key == client_key,
+            Order.status == OrderStatus.PENDING,
+            Order.expires_at >= now,
+        )
+    )
 
 
 def available_stock(session: Session, event_id: int, *, now: datetime | None = None) -> dict[int, int]:

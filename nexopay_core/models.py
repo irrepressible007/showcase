@@ -85,7 +85,10 @@ class OrderStatus(StrEnum):
 
 class Order(Base):
     __tablename__ = "orders"
-    __table_args__ = (Index("ix_orders_status_expires", "status", "expires_at"),)
+    __table_args__ = (
+        Index("ix_orders_status_expires", "status", "expires_at"),
+        Index("ix_orders_event_client", "event_id", "client_key"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     # Random, never sequential: the order page URL is the buyer's key to their tickets.
@@ -97,9 +100,14 @@ class Order(Base):
     status: Mapped[str] = mapped_column(String(20), default=OrderStatus.PENDING)
     total: Mapped[Decimal] = mapped_column(Money)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    # Stock is held until expires_at. That is soon after checkout, and moves out to
+    # pay_by once the buyer starts a payment, never further.
     expires_at: Mapped[datetime]
+    pay_by: Mapped[datetime]
     paid_at: Mapped[datetime | None]
     payment_method: Mapped[str] = mapped_column(String(20), default="")
+    # An HMAC of the buyer's network address (never the address itself), for the hold limit.
+    client_key: Mapped[str] = mapped_column(String(64), default="")
 
     event: Mapped[Event] = relationship()
     items: Mapped[list["OrderItem"]] = relationship(back_populates="order", order_by="OrderItem.id")

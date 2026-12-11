@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..db import atomic
+from ..db import atomic, compare_and_set
 from ..fulfilment import new_attempt, record_failure, record_success
 from ..models import AttemptStatus, Order, OrderStatus, PaymentAttempt, utcnow
 from .base import CallbackRef, Outcome, Params, PaymentProvider
@@ -21,7 +21,15 @@ log = logging.getLogger(__name__)
 
 def start_payment(session: Session, order: Order, provider: PaymentProvider, *, client_ip: str = "") -> str:
     """Open an attempt for `order` and return the gateway URL to send the buyer to."""
-    if order.status != OrderStatus.PENDING or order.expires_at <= utcnow():
+    with atomic(session):
+        # Still held? Then hold it until pay_by, the full time to pay. One UPDATE,
+        # so expire_holds can't release the stock between the check and the change.
+        holding = compare_and_set(
+            session, Order, order.id,
+            where=[Order.status == OrderStatus.PENDING, Order.expires_at > utcnow()],
+            values={"expires_at": order.pay_by},
+        )
+    if not holding:
         raise PaymentError("This order can no longer be paid. Please start again.")
     attempt = new_attempt(session, order, provider.code)
     try:
