@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Tickets{% endblock %} · Nexopay</title>
+  <style>
+    :root { color-scheme: dark; --bg: #0d0d12; --panel: #16161f; --line: #2a2a38; --text: #ececf1;
+            --muted: #9a9aad; --accent: #8b5cf6; --ok: #22c55e; --bad: #ef4444; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+    .bar { border-bottom: 1px solid var(--line); }
+    .bar div, main { max-width: 720px; margin: 0 auto; padding: 14px 16px; }
+    main { padding-bottom: 64px; }
+    .bar a { color: var(--text); font-weight: 700; text-decoration: none; }
+    a { color: var(--accent); }
+    h1 { font-size: 1.75rem; line-height: 1.2; margin: 12px 0 4px; }
+    h2 { font-size: 1.125rem; margin: 0 0 8px; }
+    .muted { color: var(--muted); }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 16px 0; }
+    .row { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
+    label { display: block; font-size: .875rem; color: var(--muted); margin: 12px 0 4px; }
+    input, select { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line);
+                    background: var(--bg); color: var(--text); font: inherit; }
+    input[type=number] { width: 84px; }
+    button, .button { display: inline-block; background: var(--accent); color: #fff; border: 0; border-radius: 8px;
+                      padding: 12px 18px; font: inherit; font-weight: 600; cursor: pointer; text-decoration: none; }
+    .button.secondary { background: transparent; border: 1px solid var(--line); color: var(--text); }
+    .notice { border-radius: 8px; padding: 10px 12px; margin: 16px 0; background: #2a1d1d; border: 1px solid #5b2727; }
+    .notice.ok { background: #16261b; border-color: #25502f; }
+    .tickets { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+    .ticket { text-align: center; }
+    .ticket svg { background: #fff; border-radius: 8px; width: 100%; max-width: 220px; height: auto; }
+    .code { font: 600 1.1rem ui-monospace, monospace; letter-spacing: .08em; }
+    .pill { font-size: .75rem; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header class="bar"><div><a href="{{ url_for('web.index') }}">Nexopay</a></div></header>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>

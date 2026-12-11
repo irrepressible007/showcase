@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Events{% endblock %}
+{% block content %}
+<h1>Upcoming events</h1>
+{% for event in events %}
+  <a class="card row" href="{{ url_for('web.event_page', slug=event.slug) }}" style="text-decoration:none;color:inherit">
+    <div>
+      <h2>{{ event.title }}</h2>
+      <div class="muted">{{ event.starts_at | dhaka_time }} · {{ event.venue }}</div>
+    </div>
+    {% if event.ticket_types %}
+      <span class="pill">from {{ event.ticket_types | map(attribute="price") | min | money }}</span>
+    {% endif %}
+  </a>
+{% else %}
+  <p class="muted">No events on sale yet. Run <code>flask --app nexopay_core seed-demo</code>.</p>
+{% endfor %}
+{% endblock %}

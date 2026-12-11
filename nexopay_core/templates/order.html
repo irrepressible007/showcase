@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Order {{ order.reference }}{% endblock %}
+{% block content %}
+<h1>{{ order.event.title }}</h1>
+<p class="muted">Order {{ order.reference }} · {{ order.total | money }}</p>
+
+{% if notice == "gateway-error" %}
+  <div class="notice" role="alert">We couldn't reach the payment provider. Try again or choose another method.</div>
+{% elif order.status == "pending_payment" and last_attempt and last_attempt.status in ("failed", "cancelled") %}
+  <div class="notice" role="alert">That payment didn't go through. Your tickets are still held for a few minutes.</div>
+{% endif %}
+
+{% if order.status == "paid" %}
+  <div class="notice ok">Paid. Show a QR code at the gate; each one admits one person once.</div>
+  <div class="tickets">
+    {% for ticket, token in tickets %}
+      <div class="card ticket">
+        {{ token | qr_svg }}
+        <div class="code">{{ ticket.code[:5] }}-{{ ticket.code[5:] }}</div>
+        <div>{{ ticket.ticket_type.name }}</div>
+        <div class="muted">{% if ticket.status == "redeemed" %}Checked in {{ ticket.redeemed_at | dhaka_time }}{% else %}{{ ticket.holder_name }}{% endif %}</div>
+      </div>
+    {% endfor %}
+  </div>
+{% elif payable %}
+  <form class="card" method="post" action="{{ url_for('web.pay_order', reference=order.reference) }}">
+    <h2>Complete payment</h2>
+    <p class="muted">Your tickets are held until {{ order.expires_at | dhaka_time }}.</p>
+    {% for item in order.items %}
+      <div>{{ item.quantity }} × {{ item.ticket_type.name }} — {{ (item.unit_price * item.quantity) | money }}</div>
+    {% endfor %}
+    <label for="method">Pay with</label>
+    <select id="method" name="method">
+      {% for code, provider in providers.items() %}<option value="{{ code }}">{{ provider.label }}</option>{% endfor %}
+    </select>
+    <p><button type="submit">Pay {{ order.total | money }}</button></p>
+  </form>
+{% else %}
+  <div class="notice">This order's hold expired before payment arrived.
+    <a href="{{ url_for('web.event_page', slug=order.event.slug) }}">Start again</a>.</div>
+{% endif %}
+{% endblock %}

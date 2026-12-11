@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Gate · {{ event.title }}{% endblock %}
+{% block content %}
+<h1>{{ event.title }}</h1>
+<p class="muted">Gate scanner. <span id="counts"></span></p>
+
+<div class="card">
+  <label for="key">Scanner key</label>
+  <input id="key" type="password" autocomplete="off">
+  <label for="code">Ticket QR or printed code</label>
+  <form id="scan" class="row" style="flex-wrap:nowrap">
+    <input id="code" autocomplete="off" autofocus>
+    <button type="submit">Check in</button>
+  </form>
+  <p><button type="button" class="button secondary" id="camera" hidden>Scan with camera</button></p>
+  <video id="video" playsinline muted hidden style="width:100%;border-radius:8px"></video>
+</div>
+
+<div id="result" class="card" hidden aria-live="assertive"></div>
+
+<script>
+  const keyInput = document.getElementById("key");
+  const storageKey = "scanner-key:{{ event.slug }}";
+  keyInput.value = localStorage.getItem(storageKey) || "";
+  keyInput.addEventListener("change", () => localStorage.setItem(storageKey, keyInput.value));
+
+  async function checkIn(code) {
+    const response = await fetch("{{ url_for('web.redeem', slug=event.slug) }}", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-Scanner-Key": keyInput.value},
+      body: JSON.stringify({code}),
+    });
+    const data = await response.json();
+    const box = document.getElementById("result");
+    box.hidden = false;
+    box.style.borderColor = data.ok ? "var(--ok)" : "var(--bad)";
+    box.textContent = "";
+    const title = document.createElement("h2");
+    title.textContent = data.message || data.error;
+    box.append(title);
+    if (data.ticket) {
+      const detail = document.createElement("p");
+      detail.className = "muted";
+      detail.textContent = `${data.ticket.type} · ${data.ticket.holder}` +
+        (!data.ok && data.ticket.redeemed_at ? ` · first used ${data.ticket.redeemed_at}` : "");
+      box.append(detail);
+    }
+    if (data.counts) {
+      document.getElementById("counts").textContent = `${data.counts.checked_in} of ${data.counts.total} checked in.`;
+    }
+  }
+
+  document.getElementById("scan").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = document.getElementById("code");
+    if (input.value.trim()) checkIn(input.value.trim());
+    input.value = "";
+  });
+
+  // Camera scanning where the browser has a built-in QR reader (Chrome on Android, for example).
+  if ("BarcodeDetector" in window) {
+    const button = document.getElementById("camera");
+    button.hidden = false;
+    button.addEventListener("click", async () => {
+      const video = document.getElementById("video");
+      video.srcObject = await navigator.mediaDevices.getUserMedia({video: {facingMode: "environment"}});
+      video.hidden = false;
+      await video.play();
+      const detector = new BarcodeDetector({formats: ["qr_code"]});
+      let last = "";
+      setInterval(async () => {
+        const [code] = await detector.detect(video);
+        if (code && code.rawValue !== last) { last = code.rawValue; checkIn(last); }
+      }, 400);
+    });
+  }
+</script>
+{% endblock %}

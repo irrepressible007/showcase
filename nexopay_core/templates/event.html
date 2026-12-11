@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}{{ event.title }}{% endblock %}
+{% block content %}
+<h1>{{ event.title }}</h1>
+<p class="muted">{{ event.starts_at | dhaka_time }} · {{ event.venue }}</p>
+
+{% if error %}<div class="notice" role="alert">{{ error }}</div>{% endif %}
+
+<form method="post" action="{{ url_for('web.checkout', slug=event.slug) }}">
+  <div class="card">
+    <h2>Tickets</h2>
+    {% for tier in event.ticket_types %}
+      {% set field = "qty-" ~ tier.id %}
+      <div class="row" style="padding:10px 0;border-top:1px solid var(--line)">
+        <div>
+          <strong>{{ tier.name }}</strong> · {{ tier.price | money }}
+          {% if tier.description %}<div class="muted">{{ tier.description }}</div>{% endif %}
+          <div class="muted" style="font-size:.875rem">
+            {% if tier.remaining == 0 %}Sold out{% else %}{{ tier.remaining }} left{% endif %}
+            {% if not tier.allow_quantity %} · one per person{% endif %}
+          </div>
+        </div>
+        <input type="number" name="{{ field }}" aria-label="How many {{ tier.name }}" min="0"
+               max="{{ [tier.max_per_order(order_limit), tier.remaining] | min }}"
+               value="{{ form.get(field, 0) }}" {% if tier.remaining == 0 %}disabled{% endif %}>
+      </div>
+    {% endfor %}
+  </div>
+
+  <div class="card">
+    <h2>Ticket holder</h2>
+    <label for="name">Name</label>
+    <input id="name" name="name" autocomplete="name" required value="{{ form.get('name', '') }}">
+    <label for="email">Email (tickets are sent here)</label>
+    <input id="email" name="email" type="email" autocomplete="email" required value="{{ form.get('email', '') }}">
+    <label for="phone">Mobile number</label>
+    <input id="phone" name="phone" type="tel" autocomplete="tel" placeholder="01712-345678" required value="{{ form.get('phone', '') }}">
+    {% if providers %}
+      <label for="method">Pay with</label>
+      <select id="method" name="method">
+        {% for code, provider in providers.items() %}
+          <option value="{{ code }}" {% if form.get('method') == code %}selected{% endif %}>{{ provider.label }}</option>
+        {% endfor %}
+      </select>
+    {% endif %}
+  </div>
+
+  <button type="submit">Continue</button>
+</form>
+{% endblock %}
